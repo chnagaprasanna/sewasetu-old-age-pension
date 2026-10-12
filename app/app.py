@@ -61,7 +61,11 @@ except Exception:
 
 def get_db():
     conn = psycopg2.connect(
-        host=config.get("database", "host"),
+        
+        host=os.environ.get(
+          "SEWA_DB_HOST",
+          config.get("database", "host")
+        ),
         port=config.get("database", "port"),
         dbname=config.get("database", "name"),
         user=config.get("database", "user"),
