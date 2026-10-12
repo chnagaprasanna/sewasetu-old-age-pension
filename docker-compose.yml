@@ -14,6 +14,10 @@ services:
     build: ./app
     ports:
       - "8000:8000"
+    environment:
+      SEWA_SECRET_KEY: ${SEWA_SECRET_KEY:?Set SEWA_SECRET_KEY in .env}
+      SEWA_ADMIN_USERNAME: ${SEWA_ADMIN_USERNAME:?Set SEWA_ADMIN_USERNAME in .env}
+      SEWA_ADMIN_PASSWORD: ${SEWA_ADMIN_PASSWORD:?Set SEWA_ADMIN_PASSWORD in .env}
     depends_on:
       - db
       - smsgw

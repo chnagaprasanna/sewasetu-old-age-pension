@@ -27,11 +27,15 @@ config = configparser.ConfigParser()
 config.read(os.path.join(BASE_DIR, "config", "app.ini"))
 
 app = Flask(__name__)
-app.secret_key = config.get("app", "secret_key")
+# Configure these through the deployment environment. Never ship a known session
+# signing key or a working default administrator credential.
+app.secret_key = os.environ.get("SEWA_SECRET_KEY")
 app.config["PERMANENT_SESSION_LIFETIME"] = 300
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
-ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = "sewasetu@123"
+ADMIN_USERNAME = os.environ.get("SEWA_ADMIN_USERNAME", "")
+ADMIN_PASSWORD = os.environ.get("SEWA_ADMIN_PASSWORD", "")
 
 SMS_GATEWAY_URL = config.get("app", "sms_gateway_url")
 OTP_VALIDITY_SECONDS = config.getint("app", "otp_validity_seconds")
@@ -405,7 +409,8 @@ def status_login():
 
 @app.route("/application/<int:app_id>")
 def view_application(app_id):
-    if not session.get("logged_in"):
+    is_admin = bool(session.get("admin"))
+    if not is_admin and not (session.get("logged_in") and session.get("portal_mobile")):
         flash("Please login to view application status.")
         return redirect(url_for("status_login"))
     conn = get_db()
@@ -417,23 +422,34 @@ def view_application(app_id):
     cur.close(); conn.close()
     if not row:
         abort(404)
+    if not is_admin and row[2] != session.get("portal_mobile"):
+        abort(403)
     return render_template("application.html", a=row, app_id=app_id)
 
 
 @app.route("/ack/<int:app_id>.pdf")
 def ack_pdf(app_id):
-    path = os.path.join(UPLOAD_DIR, "ack", "%d.pdf" % app_id)
-    if not os.path.exists(path):
-        conn = get_db()
-        cur = conn.cursor()
-        cur.execute("SELECT id FROM applications WHERE id = %s", (app_id,))
-        if not cur.fetchone():
-            cur.close(); conn.close()
-            abort(404)
-        data = generate_acknowledgment(cur, app_id)
+    # Authorize against the owning mobile before serving either a cached PDF or
+    # a freshly generated one. A predictable application ID is not a credential.
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT mobile FROM applications WHERE id = %s", (app_id,))
+    owner = cur.fetchone()
+    if not owner:
         cur.close(); conn.close()
-        return send_file(io.BytesIO(data), mimetype="application/pdf")
-    return send_file(path, mimetype="application/pdf")
+        abort(404)
+    is_admin = bool(session.get("admin"))
+    if not is_admin and not (session.get("logged_in") and
+                             session.get("portal_mobile") == owner[0]):
+        cur.close(); conn.close()
+        abort(403)
+    path = os.path.join(UPLOAD_DIR, "ack", "%d.pdf" % app_id)
+    if os.path.exists(path):
+        cur.close(); conn.close()
+        return send_file(path, mimetype="application/pdf")
+    data = generate_acknowledgment(cur, app_id)
+    cur.close(); conn.close()
+    return send_file(io.BytesIO(data), mimetype="application/pdf")
 
 
 @app.route("/status/reset", methods=["GET", "POST"])
@@ -467,8 +483,10 @@ def reset_password():
 @app.route("/admin", methods=["GET", "POST"])
 def admin_login():
     if request.method == "POST":
-        if (request.form.get("username") == ADMIN_USERNAME and
+        if (ADMIN_USERNAME and ADMIN_PASSWORD and
+                request.form.get("username") == ADMIN_USERNAME and
                 request.form.get("password") == ADMIN_PASSWORD):
+            session.clear()
             session["logged_in"] = True
             session["admin"] = True
             return redirect(url_for("admin_dashboard"))
@@ -531,7 +549,7 @@ def admin_view(app_id):
 
 @app.route("/admin/approve/<int:app_id>", methods=["POST"])
 def admin_approve(app_id):
-    if not session.get("logged_in"):
+    if not session.get("admin"):
         abort(403)
     conn = get_db()
     cur = conn.cursor()
@@ -545,7 +563,7 @@ def admin_approve(app_id):
 
 @app.route("/admin/reject/<int:app_id>", methods=["POST"])
 def admin_reject(app_id):
-    if not session.get("logged_in"):
+    if not session.get("admin"):
         abort(403)
     conn = get_db()
     cur = conn.cursor()
