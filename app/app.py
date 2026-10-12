@@ -417,6 +417,9 @@ def status_login():
         row = cur.fetchone()
         cur.close(); conn.close()
         if row and row[0] == hash_password(password):
+            # A previous admin session must not survive a citizen login in the
+            # same browser; otherwise the citizen inherits staff privileges.
+            session.clear()
             session["logged_in"] = True
             session["portal_mobile"] = mobile
             conn = get_db()
