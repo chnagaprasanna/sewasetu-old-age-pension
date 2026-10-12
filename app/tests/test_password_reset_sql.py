@@ -25,12 +25,13 @@ class RecordingCursor:
 class RecordingConnection:
     def __init__(self):
         self.cur = RecordingCursor()
+        self.closed = False
 
     def cursor(self):
         return self.cur
 
     def close(self):
-        pass
+        self.closed = True
 
 
 class PasswordResetSQLTests(unittest.TestCase):

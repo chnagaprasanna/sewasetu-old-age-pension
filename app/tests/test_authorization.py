@@ -38,12 +38,13 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self):
         self.cur = FakeCursor()
+        self.closed = False
 
     def cursor(self):
         return self.cur
 
     def close(self):
-        pass
+        self.closed = True
 
 
 class AuthorizationTests(unittest.TestCase):
