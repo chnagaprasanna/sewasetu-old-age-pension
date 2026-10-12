@@ -35,3 +35,11 @@ CREATE TABLE IF NOT EXISTS otps (
     code       VARCHAR(6),
     created_at TIMESTAMP
 );
+
+-- Support high-frequency citizen lookups and the nightly SLA scan.
+CREATE INDEX IF NOT EXISTS idx_applications_mobile_submitted
+    ON applications (mobile, submitted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_applications_status_submitted
+    ON applications (status, submitted_at);
+CREATE INDEX IF NOT EXISTS idx_otps_mobile_latest
+    ON otps (mobile, id DESC);
