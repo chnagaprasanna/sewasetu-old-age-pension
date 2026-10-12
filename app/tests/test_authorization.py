@@ -8,7 +8,10 @@ import unittest
 from datetime import date, datetime
 from unittest.mock import patch
 
-from app import app as portal
+try:
+    import app.app as portal  # repository root
+except ModuleNotFoundError:
+    import app as portal      # application container (app.py at /app/app.py)
 
 
 class FakeCursor:

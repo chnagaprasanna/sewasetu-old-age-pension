@@ -6,7 +6,7 @@ import unittest
 
 class SchedulerConfigTests(unittest.TestCase):
     def test_scheduler_loads_the_existing_app_config(self):
-        script = os.path.join(os.path.dirname(__file__), "..", "app", "scripts",
+        script = os.path.join(os.path.dirname(__file__), "..", "scripts",
                               "deemed_approval.py")
         spec = importlib.util.spec_from_file_location("deemed_approval_under_test", script)
         module = importlib.util.module_from_spec(spec)

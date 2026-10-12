@@ -1,6 +1,9 @@
 """Regression test: Indian-language names must survive input normalization."""
 import unittest
-from app import app as portal
+try:
+    import app.app as portal  # repository root
+except ModuleNotFoundError:
+    import app as portal      # application container (app.py at /app/app.py)
 
 
 class UnicodeNameTests(unittest.TestCase):
