@@ -69,14 +69,12 @@ def get_db():
     )
 
 
-def sanitize(value, maxlen=20):
-    # Trim input to safe length for downstream systems (NIC mandate 2019:
-    # legacy disbursement interface accepts fixed-width fields).
+def sanitize(value, maxlen=100):
+    # The database column is VARCHAR(100), so apply the limit in Unicode
+    # characters, not UTF-8 bytes. Byte truncation corrupts Indian-language names.
     if value is None:
         return ""
-    value = value.strip()
-    encoded = value.encode("utf-8")[:maxlen]
-    return encoded.decode("utf-8", errors="ignore")
+    return value.strip()[:maxlen]
 
 
 def hash_password(p):
