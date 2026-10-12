@@ -22,6 +22,8 @@ class SecretConfigurationTests(unittest.TestCase):
         with open(config_path, encoding="utf-8") as config_file:
             config = config_file.read()
         self.assertNotIn("sewasetu" + "123", config)
+        self.assertNotIn("ssp-prod-key-" + "2023-donotshare", config)
+        self.assertNotIn("secret_key =", config.lower())
 
 
 if __name__ == "__main__":
