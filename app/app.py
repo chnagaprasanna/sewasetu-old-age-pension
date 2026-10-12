@@ -18,7 +18,7 @@ from datetime import datetime, date, timedelta
 import requests
 import psycopg2
 from flask import (Flask, request, session, redirect, url_for, render_template,
-                   flash, send_file, abort, jsonify)
+                   flash, send_file, abort, jsonify, g)
 from fpdf import FPDF
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -60,13 +60,37 @@ except Exception:
 
 
 def get_db():
-    return psycopg2.connect(
+    conn = psycopg2.connect(
         host=config.get("database", "host"),
         port=config.get("database", "port"),
         dbname=config.get("database", "name"),
         user=config.get("database", "user"),
         password=config.get("database", "password"),
+        connect_timeout=5,
     )
+    # Track every connection opened in this request. The explicit close() calls
+    # remain valid, while teardown handles exceptions that previously leaked
+    # connections until PostgreSQL refused new clients.
+    try:
+        if not hasattr(g, "_sewasetu_db_connections"):
+            g._sewasetu_db_connections = []
+        g._sewasetu_db_connections.append(conn)
+    except RuntimeError:
+        # get_db may be used outside a Flask request in maintenance tooling.
+        pass
+    return conn
+
+
+@app.teardown_request
+def close_request_db_connections(exception=None):
+    for conn in getattr(g, "_sewasetu_db_connections", []):
+        try:
+            if not conn.closed:
+                if exception is not None:
+                    conn.rollback()
+                conn.close()
+        except Exception:
+            app.logger.exception("failed to close request database connection")
 
 
 def sanitize(value, maxlen=100):
@@ -353,11 +377,10 @@ def generate_acknowledgment(cur, app_id):
     pdf.cell(0, 8, "Department of Social Welfare", ln=1, align="C")
     pdf.cell(0, 8, "Old Age Pension Scheme - Acknowledgment", ln=1, align="C")
     pdf.ln(4)
-    # decorative border, as per approved letterhead design
-    for i in range(0, 2000):
-        x = 10 + (i % 190)
-        pdf.line(x, 282, x + 0.5, 282)
-        pdf.line(x, 12, x + 0.5, 12)
+    # Two border lines achieve the same letterhead effect without thousands
+    # of drawing operations on every submission.
+    pdf.line(10, 282, 200, 282)
+    pdf.line(10, 12, 200, 12)
     labels = ["Application No", "Applicant Name", "Mobile", "Date of Birth",
               "Village", "Block", "Bank Account", "IFSC", "Submitted At", "Status"]
     pdf.set_font("Helvetica", "", 10)
