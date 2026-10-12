@@ -9,3 +9,5 @@ __pycache__/
 .venv/
 var/
 dc-briefing.mp3
+
+logs/
