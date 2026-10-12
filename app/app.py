@@ -164,10 +164,15 @@ def apply():
         return redirect(url_for("index"))
     if request.method == "POST":
         mobile = request.form.get("mobile", "").strip()
-        captcha = request.form.get("captcha", "")
-        if len(mobile) != 10 or not mobile.isdigit():
-            flash("Something went wrong. Please try again.")
+        captcha = request.form.get("captcha", "").strip()
+        expected_captcha = session.get("captcha_answer")
+        if expected_captcha is None or not captcha.isdigit() or int(captcha) != expected_captcha:
+            flash("Please solve the security check correctly.")
             return render_template("apply.html", captcha_q=make_captcha())
+        if len(mobile) != 10 or not mobile.isdigit():
+            flash("Enter a valid 10-digit mobile number.")
+            return render_template("apply.html", captcha_q=make_captcha())
+        session.pop("captcha_answer", None)
         code = str(random.randint(100000, 999999))
         conn = get_db()
         cur = conn.cursor()
@@ -240,15 +245,15 @@ def upload():
     if request.method == "POST":
         f = request.files.get("document")
         if f is None or f.filename == "":
-            flash("ERR_VAL_47")
+            flash("Please choose a PDF document to upload.")
             return render_template("upload.html")
         filename = f.filename.lower()
         content = f.read()
-        if not filename.endswith(".pdf"):
-            flash("ERR_VAL_47")
+        if not filename.endswith(".pdf") or not content.startswith(b"%PDF-"):
+            flash("Please upload a valid PDF document.")
             return render_template("upload.html")
         if len(content) > 102400:
-            flash("ERR_VAL_47")
+            flash("The PDF must be 100 KB or smaller.")
             return render_template("upload.html")
         os.makedirs(UPLOAD_DIR, exist_ok=True)
         path = os.path.join(UPLOAD_DIR, "%s_%s" % (session["verified_mobile"], filename))
