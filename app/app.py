@@ -65,7 +65,7 @@ def get_db():
         port=config.get("database", "port"),
         dbname=config.get("database", "name"),
         user=config.get("database", "user"),
-        password=config.get("database", "password"),
+        password=os.environ.get("SEWA_DB_PASSWORD"),
         connect_timeout=5,
     )
     # Track every connection opened in this request. The explicit close() calls

@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: sewasetu
       POSTGRES_USER: sewasetu
-      POSTGRES_PASSWORD: sewasetu123
+      POSTGRES_PASSWORD: ${SEWA_DB_PASSWORD:?Set SEWA_DB_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./app/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
@@ -15,6 +15,7 @@ services:
     ports:
       - "8000:8000"
     environment:
+      SEWA_DB_PASSWORD: ${SEWA_DB_PASSWORD:?Set SEWA_DB_PASSWORD in .env}
       SEWA_SECRET_KEY: ${SEWA_SECRET_KEY:?Set SEWA_SECRET_KEY in .env}
       SEWA_ADMIN_USERNAME: ${SEWA_ADMIN_USERNAME:?Set SEWA_ADMIN_USERNAME in .env}
       SEWA_ADMIN_PASSWORD: ${SEWA_ADMIN_PASSWORD:?Set SEWA_ADMIN_PASSWORD in .env}
@@ -28,6 +29,8 @@ services:
   scheduler:
     build: ./app
     command: ["cron", "-f"]
+    environment:
+      SEWA_DB_PASSWORD: ${SEWA_DB_PASSWORD:?Set SEWA_DB_PASSWORD in .env}
     depends_on:
       - db
     volumes:
