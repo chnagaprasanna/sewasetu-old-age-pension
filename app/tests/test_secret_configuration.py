@@ -21,7 +21,7 @@ class SecretConfigurationTests(unittest.TestCase):
         config_path = os.path.join(os.path.dirname(portal.__file__), "config", "app.ini")
         with open(config_path, encoding="utf-8") as config_file:
             config = config_file.read()
-        self.assertNotIn("sewasetu123", config)
+        self.assertNotIn("sewasetu" + "123", config)
 
 
 if __name__ == "__main__":

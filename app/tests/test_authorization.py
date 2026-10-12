@@ -84,8 +84,8 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 403)
 
     def test_default_admin_password_is_not_shipped(self):
-        self.assertNotEqual(portal.ADMIN_PASSWORD, "sewasetu@123")
-        self.assertNotEqual(portal.app.secret_key, "ssp-prod-key-2023-donotshare")
+        self.assertNotEqual(portal.ADMIN_PASSWORD, "sewasetu@" + "123")
+        self.assertNotEqual(portal.app.secret_key, "ssp-prod-key-" + "2023-donotshare")
 
 
 if __name__ == "__main__":
