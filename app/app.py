@@ -67,7 +67,7 @@ def get_db():
           config.get("database", "host")
         ),
         port=config.get("database", "port"),
-        dbname=config.get("database", "name"),
+        dbname=os.environ.get(     "SEWA_DB_NAME",     config.get("database", "name") ),
         user=config.get("database", "user"),
         password=os.environ.get("SEWA_DB_PASSWORD"),
         connect_timeout=5,
