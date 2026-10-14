@@ -13,7 +13,7 @@ services:
   app:
     build: ./app
     ports:
-      - "8000:8000"
+      - "8000:10000"
     environment:
       SEWA_DB_PASSWORD: ${SEWA_DB_PASSWORD:?Set SEWA_DB_PASSWORD in .env}
       SEWA_SECRET_KEY: ${SEWA_SECRET_KEY:?Set SEWA_SECRET_KEY in .env}
@@ -47,3 +47,4 @@ volumes:
   pgdata:
   uploads:
   applogs:
+

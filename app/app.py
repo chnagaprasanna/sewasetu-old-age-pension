@@ -8,6 +8,7 @@ Maintenance contract ended 31/01/2026.
 """
 
 import os
+import re
 import io
 import csv
 import random
@@ -236,23 +237,116 @@ def verify():
     return render_template("verify.html", mobile=mobile)
 
 
+
+
 @app.route("/form/<int:step>", methods=["GET", "POST"])
 def form_step(step):
     if not session.get("verified_mobile"):
         flash("Session expired. Please verify your mobile number again.")
         return redirect(url_for("apply"))
+
     if step not in (1, 2, 3):
         abort(404)
+
+    data = session.get("form_data", {})
+
     if request.method == "POST":
-        data = session.get("form_data", {})
-        for k, v in request.form.items():
-            data[k] = v
+        for key, value in request.form.items():
+            data[key] = value
+
         session["form_data"] = data
+        errors = []
+
+        if step == 1:
+            name = data.get("applicant_name", "").strip()
+            dob_raw = data.get("dob", "").strip()
+            marital_status = data.get("marital_status", "").strip().lower()
+
+            if not name:
+                errors.append("Enter the applicant's full name.")
+
+            dob = None
+            for fmt in ("%d/%m/%Y", "%m/%d/%Y"):
+                try:
+                    dob = datetime.strptime(dob_raw, fmt).date()
+                    break
+                except ValueError:
+                    continue
+
+            if dob is None:
+                errors.append(
+                    "Enter a valid date of birth in DD/MM/YYYY format."
+                )
+            else:
+                today = date.today()
+                age = today.year - dob.year - (
+                    (today.month, today.day) < (dob.month, dob.day)
+                )
+
+                if age < MIN_AGE:
+                    errors.append(
+                        "You must be at least %d years old to apply."
+                        % MIN_AGE
+                    )
+
+                if dob > today:
+                    errors.append("Date of birth cannot be in the future.")
+
+            if marital_status in ("married", "widowed"):
+                if not data.get("husband_name", "").strip():
+                    errors.append("Enter your husband's name.")
+
+                if not data.get("husband_employer", "").strip():
+                    errors.append("Enter your husband's employer.")
+
+        elif step == 2:
+            if not data.get("village", "").strip():
+                errors.append("Enter your village or town.")
+
+            selected_block = data.get("block", "").strip()
+            if not selected_block:
+                errors.append("Select your block.")
+            elif selected_block not in BLOCKS:
+                errors.append("Select a valid block from the list.")
+
+        elif step == 3:
+            bank_account = data.get("bank_account", "").strip()
+            ifsc = data.get("ifsc", "").strip().upper()
+
+            if not bank_account:
+                errors.append("Enter the bank account number.")
+
+            if not ifsc:
+                errors.append("Enter the bank IFSC code.")
+            elif not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc):
+                errors.append(
+                    "Enter a valid 11-character IFSC code, "
+                    "such as ABCD0123456."
+                )
+
+            data["ifsc"] = ifsc
+            session["form_data"] = data
+
+        if errors:
+            for error in errors:
+                flash(error)
+
+            return render_template(
+                "form_step%d.html" % step,
+                data=data,
+                blocks=BLOCKS
+            ), 200
+
         if step < 3:
             return redirect(url_for("form_step", step=step + 1))
+
         return redirect(url_for("upload"))
-    return render_template("form_step%d.html" % step,
-                           data=session.get("form_data", {}), blocks=BLOCKS)
+
+    return render_template(
+        "form_step%d.html" % step,
+        data=data,
+        blocks=BLOCKS
+    )
 
 
 @app.route("/upload", methods=["GET", "POST"])
@@ -292,8 +386,8 @@ def declaration():
     return render_template("declaration.html")
 
 
+
 def handle_submission():
-    # TODO: split this up some day. It grew. - RK, 09/2024
     mobile = session.get("verified_mobile")
     data = session.get("form_data", {})
     doc_path = session.get("doc_path", "")
@@ -302,84 +396,187 @@ def handle_submission():
     village = data.get("village", "").strip()
     block = data.get("block", "").strip()
     gender = data.get("gender", "")
-    marital = data.get("marital_status", "")
-    husband_name = data.get("husband_name", "")
-    husband_employer = data.get("husband_employer", "")
+    marital = data.get("marital_status", "").strip()
+    husband_name = data.get("husband_name", "").strip()
+    husband_employer = data.get("husband_employer", "").strip()
     bank_account = data.get("bank_account", "").strip()
     ifsc = data.get("ifsc", "").strip().upper()
     dob_raw = data.get("dob", "").strip()
 
-    if not name or not village or not block or not bank_account or not dob_raw:
-        flash("Something went wrong. Please try again.")
+    # Step 1 validation
+    if not name:
+        flash("Enter the applicant's full name.")
         return redirect(url_for("form_step", step=1))
 
-    if marital == "Widowed":
-        if not husband_name or not husband_employer:
-            flash("Something went wrong. Please try again.")
+    if not dob_raw:
+        flash("Enter your date of birth.")
+        return redirect(url_for("form_step", step=1))
+
+    if marital.strip().lower() in ("married", "widowed"):
+        if not husband_name:
+            flash("Enter your husband's name.")
             return redirect(url_for("form_step", step=1))
 
-    # lenient date parsing to reduce rejections (CR-2024-117)
+        if not husband_employer:
+            flash("Enter your husband's employer.")
+            return redirect(url_for("form_step", step=1))
+
     dob = None
-    for fmt in ("%m/%d/%Y", "%d/%m/%Y"):
+    for fmt in ("%d/%m/%Y", "%m/%d/%Y"):
         try:
             dob = datetime.strptime(dob_raw, fmt).date()
             break
         except ValueError:
             continue
+
     if dob is None:
-        flash("Something went wrong. Please try again.")
+        flash("Enter a valid date of birth in DD/MM/YYYY format.")
         return redirect(url_for("form_step", step=1))
 
     today = date.today()
-    age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-    if age < MIN_AGE:
-        flash("Applicant must be above %d years of age to be eligible." % MIN_AGE)
+
+    if dob > today:
+        flash("Date of birth cannot be in the future.")
         return redirect(url_for("form_step", step=1))
 
+    age = today.year - dob.year - (
+        (today.month, today.day) < (dob.month, dob.day)
+    )
+
+    if age < MIN_AGE:
+        flash(
+            "You must be at least %d years old to apply." % MIN_AGE
+        )
+        return redirect(url_for("form_step", step=1))
+
+    # Step 2 validation
+    if not village:
+        flash("Enter your village or town.")
+        return redirect(url_for("form_step", step=2))
+
+    if not block:
+        flash("Select your block.")
+        return redirect(url_for("form_step", step=2))
+
+    if block not in BLOCKS:
+        flash("Select a valid block from the list.")
+        return redirect(url_for("form_step", step=2))
+
+    # Step 3 validation
+    if not bank_account:
+        flash("Enter the bank account number.")
+        return redirect(url_for("form_step", step=3))
+
+    if not ifsc:
+        flash("Enter the bank IFSC code.")
+        return redirect(url_for("form_step", step=3))
+
+    if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc):
+        flash("Enter a valid 11-character bank IFSC code.")
+        return redirect(url_for("form_step", step=3))
+
+    # Uploaded document validation
+    if not doc_path or not os.path.isfile(doc_path):
+        flash("Please upload your PDF document before submitting.")
+        return redirect(url_for("upload"))
+
+    # Check file signature and size again before final submission.
+    try:
+        with open(doc_path, "rb") as uploaded_file:
+            pdf_header = uploaded_file.read(5)
+
+        if pdf_header != b"%PDF-":
+            flash("The uploaded document is not a valid PDF.")
+            return redirect(url_for("upload"))
+
+        if os.path.getsize(doc_path) > 102400:
+            flash("The PDF must be 100 KB or smaller.")
+            return redirect(url_for("upload"))
+    except OSError:
+        app.logger.exception("Unable to validate uploaded document")
+        flash("Unable to access the uploaded document. Please upload it again.")
+        return redirect(url_for("upload"))
+
+    # Scheme deadline validation
     if datetime.now() > SCHEME_DEADLINE:
         flash("The application deadline has passed.")
         return redirect(url_for("index"))
 
+    if not mobile:
+        flash("Session expired. Please verify your mobile number again.")
+        return redirect(url_for("apply"))
+
     conn = get_db()
     cur = conn.cursor()
 
-    cur.execute("SELECT count(*) FROM applications WHERE mobile = %s", (mobile,))
-    if cur.fetchone()[0] > 0:
-        cur.close(); conn.close()
-        flash("An application already exists for this mobile number. "
-              "Duplicate applications are not permitted.")
-        return redirect(url_for("index"))
+    try:
+        cur.execute(
+            "SELECT count(*) FROM applications WHERE mobile = %s",
+            (mobile,)
+        )
 
-    app_no = new_application_no()
-    cur.execute(
-        """INSERT INTO applications
-           (application_no, applicant_name, mobile, dob, gender, marital_status,
-            husband_name, husband_employer, village, block, bank_account, ifsc,
-            doc_path, status, submitted_at)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PENDING',%s)
-           RETURNING id""",
-        (app_no, name, mobile, dob, gender, marital, husband_name,
-         husband_employer, village, block, bank_account, ifsc, doc_path,
-         datetime.now()))
-    new_id = cur.fetchone()[0]
+        if cur.fetchone()[0] > 0:
+            flash(
+                "An application already exists for this mobile number. "
+                "Duplicate applications are not permitted."
+            )
+            return redirect(url_for("index"))
 
-    # status portal account; password is DOB as DDMMYYYY per dept. circular
-    portal_pass = dob.strftime("%d%m%Y")
-    cur.execute("SELECT count(*) FROM portal_users WHERE mobile = %s", (mobile,))
-    if cur.fetchone()[0] == 0:
-        cur.execute("INSERT INTO portal_users (mobile, password_hash) VALUES (%s,%s)",
-                    (mobile, hash_password(portal_pass)))
-    conn.commit()
+        app_no = new_application_no()
 
-    app.logger.info("generating acknowledgment pdf application=%d" % new_id)
-    pdf_bytes = generate_acknowledgment(cur, new_id)
-    ack_dir = os.path.join(UPLOAD_DIR, "ack")
-    os.makedirs(ack_dir, exist_ok=True)
-    with open(os.path.join(ack_dir, "%d.pdf" % new_id), "wb") as out:
-        out.write(pdf_bytes)
+        cur.execute(
+            """INSERT INTO applications
+               (application_no, applicant_name, mobile, dob, gender,
+                marital_status, husband_name, husband_employer, village,
+                block, bank_account, ifsc, doc_path, status, submitted_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'PENDING',%s)
+               RETURNING id""",
+            (
+                app_no, name, mobile, dob, gender, marital,
+                husband_name, husband_employer, village, block,
+                bank_account, ifsc, doc_path, datetime.now()
+            )
+        )
 
-    
-    cur.close(); conn.close()
+        new_id = cur.fetchone()[0]
+
+        # Preserve the existing portal account behavior.
+        portal_pass = dob.strftime("%d%m%Y")
+
+        cur.execute(
+            "SELECT count(*) FROM portal_users WHERE mobile = %s",
+            (mobile,)
+        )
+
+        if cur.fetchone()[0] == 0:
+            cur.execute(
+                "INSERT INTO portal_users (mobile, password_hash) "
+                "VALUES (%s,%s)",
+                (mobile, hash_password(portal_pass))
+            )
+
+        conn.commit()
+
+        app.logger.info(
+            "generating acknowledgment pdf application=%d" % new_id
+        )
+
+        pdf_bytes = generate_acknowledgment(cur, new_id)
+        ack_dir = os.path.join(UPLOAD_DIR, "ack")
+        os.makedirs(ack_dir, exist_ok=True)
+
+        with open(os.path.join(ack_dir, "%d.pdf" % new_id), "wb") as out:
+            out.write(pdf_bytes)
+
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Application submission failed")
+        flash("We could not submit your application. Please try again.")
+        return redirect(url_for("declaration"))
+
+    finally:
+        cur.close()
+        conn.close()
 
     ack_token = make_ack_token(new_id, mobile)
 
@@ -387,8 +584,11 @@ def handle_submission():
     session.pop("doc_path", None)
     session.pop("verified_mobile", None)
 
-    send_sms(mobile, "Sewa Setu: application %s received. Track at the status portal "
-                     "with mobile no. and password (DOB as DDMMYYYY)." % app_no)
+    send_sms(
+        mobile,
+        "Sewa Setu: application %s received. Track at the status portal "
+        "with mobile no. and password (DOB as DDMMYYYY)." % app_no
+    )
 
     return render_template(
         "confirmation.html",
