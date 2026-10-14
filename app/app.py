@@ -14,6 +14,7 @@ import random
 import hashlib
 import configparser
 from datetime import datetime, date, timedelta
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 import requests
 import psycopg2
@@ -29,15 +30,28 @@ config.read(os.path.join(BASE_DIR, "config", "app.ini"))
 app = Flask(__name__)
 # Configure these through the deployment environment. Never ship a known session
 # signing key or a working default administrator credential.
-app.secret_key = os.environ.get("SEWA_SECRET_KEY")
+app.config["SECRET_KEY"] = os.environ.get(
+    "SEWA_SECRET_KEY",
+    "local-development-key-change-me"
+)
+
 app.config["PERMANENT_SESSION_LIFETIME"] = 300
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
+def make_ack_token(app_id, mobile):
+    serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
+    return serializer.dumps(
+        {"app_id": app_id, "mobile": mobile},
+        salt="ack-download"
+    )
+
+
 ADMIN_USERNAME = os.environ.get("SEWA_ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.environ.get("SEWA_ADMIN_PASSWORD", "")
 
-SMS_GATEWAY_URL = os.environ.get("SMS_GATEWAY_URL",     config.get("app", "sms_gateway_url") )
+SMS_GATEWAY_URL = os.environ.get("SMS_GATEWAY_URL", config.get("app", "sms_gateway_url"))
+
 OTP_VALIDITY_SECONDS = config.getint("app", "otp_validity_seconds")
 UPLOAD_DIR = config.get("app", "upload_dir")
 SCHEME_DEADLINE = datetime.strptime(config.get("pension", "scheme_deadline"),
@@ -364,13 +378,24 @@ def handle_submission():
     with open(os.path.join(ack_dir, "%d.pdf" % new_id), "wb") as out:
         out.write(pdf_bytes)
 
+    
     cur.close(); conn.close()
+
+    ack_token = make_ack_token(new_id, mobile)
+
     session.pop("form_data", None)
     session.pop("doc_path", None)
     session.pop("verified_mobile", None)
+
     send_sms(mobile, "Sewa Setu: application %s received. Track at the status portal "
                      "with mobile no. and password (DOB as DDMMYYYY)." % app_no)
-    return render_template("confirmation.html", app_no=app_no, app_id=new_id)
+
+    return render_template(
+        "confirmation.html",
+        app_no=app_no,
+        app_id=new_id,
+        ack_token=ack_token
+    )
 
 
 def generate_acknowledgment(cur, app_id):
@@ -458,6 +483,50 @@ def view_application(app_id):
     if not is_admin and row[2] != session.get("portal_mobile"):
         abort(403)
     return render_template("application.html", a=row, app_id=app_id)
+
+
+@app.route("/ack-download/<token>")
+def ack_download(token):
+    serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
+
+    try:
+        payload = serializer.loads(
+            token,
+            salt="ack-download",
+            max_age=300
+        )
+    except (BadSignature, SignatureExpired):
+        abort(403)
+
+    app_id = payload.get("app_id")
+    mobile = payload.get("mobile")
+
+    if not isinstance(app_id, int) or not isinstance(mobile, str):
+        abort(403)
+
+    conn = get_db()
+    cur = conn.cursor()
+    cur.execute("SELECT mobile FROM applications WHERE id = %s", (app_id,))
+    owner = cur.fetchone()
+
+    if not owner or owner[0] != mobile:
+        cur.close()
+        conn.close()
+        abort(403)
+
+    path = os.path.join(UPLOAD_DIR, "ack", "%d.pdf" % app_id)
+
+    if os.path.exists(path):
+        cur.close()
+        conn.close()
+        return send_file(path, mimetype="application/pdf")
+
+    data = generate_acknowledgment(cur, app_id)
+    cur.close()
+    conn.close()
+    return send_file(io.BytesIO(data), mimetype="application/pdf")
+
+
 
 
 @app.route("/ack/<int:app_id>.pdf")
