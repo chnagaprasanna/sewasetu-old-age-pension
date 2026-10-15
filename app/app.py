@@ -176,33 +176,71 @@ def gateway_proxy(subpath):
 # Application flow: mobile -> OTP -> form steps -> upload -> declaration
 # ---------------------------------------------------------------------------
 
+
 @app.route("/apply", methods=["GET", "POST"])
 def apply():
     if deadline_remaining() is None:
         flash("The application window for this scheme has closed.")
         return redirect(url_for("index"))
+
     if request.method == "POST":
         mobile = request.form.get("mobile", "").strip()
         captcha = request.form.get("captcha", "").strip()
         expected_captcha = session.get("captcha_answer")
-        if expected_captcha is None or not captcha.isdigit() or int(captcha) != expected_captcha:
+
+        if (
+            expected_captcha is None
+            or not captcha.isdigit()
+            or int(captcha) != expected_captcha
+        ):
             flash("Please solve the security check correctly.")
             return render_template("apply.html", captcha_q=make_captcha())
+
         if len(mobile) != 10 or not mobile.isdigit():
             flash("Enter a valid 10-digit mobile number.")
             return render_template("apply.html", captcha_q=make_captcha())
+
+        # Check for an existing application before sending an OTP.
+        conn = get_db()
+        
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT 1 FROM applications WHERE mobile = %s LIMIT 1",
+                (mobile,)
+            )
+            application_exists = cur.fetchone() is not None
+        finally:
+            cur.close()
+            conn.close()
+
+        if application_exists:
+            return render_template("duplicate_application.html")
+
+
         session.pop("captcha_answer", None)
         code = str(random.randint(100000, 999999))
+
         conn = get_db()
         cur = conn.cursor()
-        cur.execute("INSERT INTO otps (mobile, code, created_at) VALUES (%s, %s, %s)",
-                    (mobile, code, datetime.now()))
-        conn.commit()
-        cur.close(); conn.close()
-        send_sms(mobile, "Your Sewa Setu OTP is %s. Valid for 5 minutes." % code)
+        try:
+            cur.execute(
+                "INSERT INTO otps (mobile, code, created_at) VALUES (%s, %s, %s)",
+                (mobile, code, datetime.now())
+            )
+            conn.commit()
+        finally:
+            cur.close()
+            conn.close()
+
+        send_sms(
+            mobile,
+            "Your Sewa Setu OTP is %s. Valid for 5 minutes." % code
+        )
         session.permanent = True
         session["apply_mobile"] = mobile
         return redirect(url_for("verify"))
+
     return render_template("apply.html", captcha_q=make_captcha())
 
 
