@@ -808,10 +808,11 @@ def reset_password():
                 conn.commit()
                 send_sms(row[0], "Sewa Setu: your password has been reset to your "
                                  "date of birth (DDMMYYYY).")
-        cur.close(); conn.close()
+        cur.close()
+        conn.close()
         flash("If the mobile number exists, the password has been reset and sent by SMS.")
+        return redirect(url_for("status_login"))
     return render_template("reset.html")
-
 
 # ---------------------------------------------------------------------------
 # Admin

@@ -44,11 +44,12 @@ class PasswordResetSQLTests(unittest.TestCase):
         conn = RecordingConnection()
         with patch.object(portal, "get_db", return_value=conn):
             response = self.client.post("/status/reset", data={"mobile": mobile})
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/status")
+
         query, params = conn.cur.calls[0]
         self.assertNotIn(mobile, query)
         self.assertEqual(params, (mobile,))
-
 
 if __name__ == "__main__":
     unittest.main()
