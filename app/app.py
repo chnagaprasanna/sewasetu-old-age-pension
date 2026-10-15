@@ -266,12 +266,10 @@ def form_step(step):
                 errors.append("Enter the applicant's full name.")
 
             dob = None
-            for fmt in ("%d/%m/%Y", "%m/%d/%Y"):
-                try:
-                    dob = datetime.strptime(dob_raw, fmt).date()
-                    break
-                except ValueError:
-                    continue
+            try:
+                dob = datetime.strptime(dob_raw, "%d/%m/%Y").date()
+            except ValueError:
+                dob = None
 
             if dob is None:
                 errors.append(
@@ -422,12 +420,11 @@ def handle_submission():
             return redirect(url_for("form_step", step=1))
 
     dob = None
-    for fmt in ("%d/%m/%Y", "%m/%d/%Y"):
-        try:
-            dob = datetime.strptime(dob_raw, fmt).date()
-            break
-        except ValueError:
-            continue
+    try:
+        dob = datetime.strptime(dob_raw, "%d/%m/%Y").date()
+        
+    except ValueError:
+        dob = None
 
     if dob is None:
         flash("Enter a valid date of birth in DD/MM/YYYY format.")

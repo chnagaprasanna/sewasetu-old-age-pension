@@ -48,6 +48,25 @@ class CitizenValidationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Enter the applicant&#39;s full name", response.data)
         self.assertIn(b"Enter a valid date of birth", response.data)
+    
+    
+    def test_step1_rejects_us_date_format(self):
+        with self.client.session_transaction() as session:
+            session["verified_mobile"] = "9876543210"
+
+        response = self.client.post("/form/1", data={
+            "applicant_name": "Test Applicant",
+            "dob": "12/31/2000",
+            "gender": "Male",
+            "marital_status": "Unmarried"
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            b"valid date of birth in DD/MM/YYYY format",
+            response.data
+        )
+
 
     def test_step1_rejects_applicant_below_minimum_age(self):
         from datetime import date, timedelta
