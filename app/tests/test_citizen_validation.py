@@ -9,6 +9,34 @@ except ModuleNotFoundError:
     import app as portal
 
 
+
+class DuplicateCheckCursor:
+    def __init__(self, application_exists):
+        self.application_exists = application_exists
+        self.calls = []
+
+    def execute(self, query, params=None):
+        self.calls.append((query, params))
+
+    def fetchone(self):
+        return (1,) if self.application_exists else None
+
+    def close(self):
+        pass
+class DuplicateCheckConnection:
+    def __init__(self, application_exists):
+        self.cur = DuplicateCheckCursor(application_exists)
+        self.closed = False
+
+    def cursor(self):
+        return self.cur
+
+    def close(self):
+        self.closed = True
+
+    def commit(self):
+        pass
+
 class CitizenValidationTests(unittest.TestCase):
     def setUp(self):
         portal.app.config.update(TESTING=True, SECRET_KEY="test-only-secret")
@@ -48,8 +76,8 @@ class CitizenValidationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Enter the applicant&#39;s full name", response.data)
         self.assertIn(b"Enter a valid date of birth", response.data)
-    
-    
+
+
     def test_step1_rejects_us_date_format(self):
         with self.client.session_transaction() as session:
             session["verified_mobile"] = "9876543210"
@@ -118,7 +146,7 @@ class CitizenValidationTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Enter the bank account number.", response.data)
-    
+
     def test_step3_requires_ifsc(self):
         with self.client.session_transaction() as session:
             session["verified_mobile"] = "9876543210"
@@ -175,7 +203,76 @@ class CitizenValidationTests(unittest.TestCase):
             self.assertEqual(
                 session["form_data"]["ifsc"], "HDFC0001234"
             )
-        
+
+    def test_existing_application_shows_duplicate_page_without_otp(self):
+        conn = DuplicateCheckConnection(application_exists=True)
+
+        with self.client.session_transaction() as session:
+            session["captcha_answer"] = 10
+
+        with patch.object(portal, "deadline_remaining", return_value=3600), \
+             patch.object(portal, "get_db", return_value=conn) as get_db, \
+             patch.object(portal, "send_sms") as send_sms, \
+             patch.object(portal.random, "randint") as randint:
+
+            response = self.client.post("/apply", data={
+                "mobile": "9876543210",
+                "captcha": "10"
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Application Already Exists", response.data)
+        self.assertIn(b"Track Your Application", response.data)
+        self.assertEqual(len(conn.cur.calls), 1)
+        self.assertIn("SELECT 1 FROM applications", conn.cur.calls[0][0])
+        get_db.assert_called_once()
+        send_sms.assert_not_called()
+        randint.assert_not_called()
+        self.assertTrue(conn.closed)
+
+    def test_new_mobile_continues_to_otp_flow(self):
+        conn = DuplicateCheckConnection(application_exists=False)
+
+        with self.client.session_transaction() as session:
+            session["captcha_answer"] = 10
+
+        with patch.object(portal, "deadline_remaining", return_value=3600), \
+             patch.object(portal, "get_db", return_value=conn), \
+             patch.object(portal, "send_sms") as send_sms, \
+             patch.object(portal.random, "randint", return_value=123456):
+
+            response = self.client.post("/apply", data={
+                "mobile": "9876543210",
+                "captcha": "10"
+            })
+
+        self.assertIn(response.status_code, (302, 303))
+        self.assertEqual(response.headers["Location"].endswith("/verify"), True)
+        self.assertEqual(len(conn.cur.calls), 2)
+        self.assertIn("SELECT 1 FROM applications", conn.cur.calls[0][0])
+        self.assertIn("INSERT INTO otps", conn.cur.calls[1][0])
+        send_sms.assert_called_once()
+        self.assertIn("123456", send_sms.call_args.args[1])
+        self.assertTrue(conn.closed)
+
+    def test_duplicate_check_uses_parameterized_mobile_query(self):
+        conn = DuplicateCheckConnection(application_exists=True)
+
+        with self.client.session_transaction() as session:
+            session["captcha_answer"] = 10
+
+        with patch.object(portal, "deadline_remaining", return_value=3600), \
+             patch.object(portal, "get_db", return_value=conn):
+
+            self.client.post("/apply", data={
+                "mobile": "9876543210",
+                "captcha": "10"
+            })
+
+        query, params = conn.cur.calls[0]
+        self.assertNotIn("9876543210", query)
+        self.assertEqual(params, ("9876543210",))
+
 
 if __name__ == "__main__":
     unittest.main()
