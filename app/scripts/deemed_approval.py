@@ -13,9 +13,10 @@ import os
 import sys
 import configparser
 from datetime import datetime, timedelta
-
+from zoneinfo import ZoneInfo
 import psycopg2
 import requests
+import logging
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -27,6 +28,23 @@ with open(CONFIG_PATH) as fh:
 SLA_DAYS = config.getint("pension", "sla_days")
 SMS_GATEWAY_URL = config.get("app", "sms_gateway_url")
 
+IST = ZoneInfo("Asia/Kolkata")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+def get_sla_cutoff(now=None):
+    """Return the 15-day cutoff as a timezone-naive IST timestamp."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=IST)
+
+    return (now - timedelta(days=SLA_DAYS)).replace(tzinfo=None)
+
 
 def main():
     conn = psycopg2.connect(
@@ -37,23 +55,39 @@ def main():
         password=os.environ.get("SEWA_DB_PASSWORD"),
     )
     cur = conn.cursor()
-    cutoff = datetime.now() - timedelta(days=SLA_DAYS)
+    now = datetime.now(IST).replace(tzinfo=None)
+    cutoff = get_sla_cutoff(now.replace(tzinfo=IST))
+
     cur.execute(
         """UPDATE applications
-           SET status = 'DEEMED_APPROVED', decided_at = %s, decided_by = 'RTPS-AUTO'
-           WHERE status = 'PENDING' AND submitted_at < %s
+           SET status = 'DEEMED_APPROVED',
+               decided_at = %s,
+               decided_by = 'RTPS-AUTO'
+           WHERE status = 'PENDING'
+             AND submitted_at <= %s
            RETURNING application_no, mobile""",
-        (datetime.now(), cutoff))
+        (now, cutoff),
+    )
     rows = cur.fetchall()
     conn.commit()
     for app_no, mobile in rows:
         try:
-            requests.post(SMS_GATEWAY_URL + "/api/send", json={
-                "to": mobile,
-                "text": "Sewa Setu: your pension application %s stands approved "
-                        "under the RTPS Act." % app_no}, timeout=5)
-        except Exception:
-            pass
+            response = requests.post(
+                SMS_GATEWAY_URL + "/api/send",
+                json={
+                    "to": mobile,
+                    "text": (
+                        "Sewa Setu: your pension application %s stands approved "
+                        "under the RTPS Act." % app_no
+                    ),
+                },
+                timeout=5,
+            )
+            response.raise_for_status()
+        except requests.RequestException:
+            logger.exception(
+                "SMS notification failed for application %s", app_no
+            )
     print("%s deemed approval: %d applications approved"
           % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), len(rows)))
     cur.close()
