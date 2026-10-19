@@ -46,8 +46,11 @@ def get_sla_cutoff(now=None):
     return (now - timedelta(days=SLA_DAYS)).replace(tzinfo=None)
 
 
-def main():
-    conn = psycopg2.connect(
+def main(now=None, connection_factory=None):
+    if connection_factory is None:
+        connection_factory = psycopg2.connect
+
+    conn = connection_factory(
         host=config.get("database", "host"),
         port=config.get("database", "port"),
         dbname=config.get("database", "name"),
@@ -55,7 +58,13 @@ def main():
         password=os.environ.get("SEWA_DB_PASSWORD"),
     )
     cur = conn.cursor()
-    now = datetime.now(IST).replace(tzinfo=None)
+
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=IST)
+
+    now = now.astimezone(IST).replace(tzinfo=None)
     cutoff = get_sla_cutoff(now.replace(tzinfo=IST))
 
     cur.execute(
