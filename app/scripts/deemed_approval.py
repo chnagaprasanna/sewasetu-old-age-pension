@@ -57,50 +57,60 @@ def main(now=None, connection_factory=None):
         user=config.get("database", "user"),
         password=os.environ.get("SEWA_DB_PASSWORD"),
     )
-    cur = conn.cursor()
 
-    if now is None:
-        now = datetime.now(IST)
-    elif now.tzinfo is None:
-        now = now.replace(tzinfo=IST)
+    cur = None
+    try:
+        cur = conn.cursor()
+        if now is None:
+            now = datetime.now(IST)
+        elif now.tzinfo is None:
+            now = now.replace(tzinfo=IST)
 
-    now = now.astimezone(IST).replace(tzinfo=None)
-    cutoff = get_sla_cutoff(now.replace(tzinfo=IST))
+        now = now.astimezone(IST).replace(tzinfo=None)
+        cutoff = get_sla_cutoff(now.replace(tzinfo=IST))
 
-    cur.execute(
-        """UPDATE applications
-           SET status = 'DEEMED_APPROVED',
-               decided_at = %s,
-               decided_by = 'RTPS-AUTO'
-           WHERE status = 'PENDING'
-             AND submitted_at <= %s
-           RETURNING application_no, mobile""",
-        (now, cutoff),
-    )
-    rows = cur.fetchall()
-    conn.commit()
-    for app_no, mobile in rows:
+        cur.execute(
+            """UPDATE applications
+               SET status = 'DEEMED_APPROVED',
+                   decided_at = %s,
+                   decided_by = 'RTPS-AUTO'
+               WHERE status = 'PENDING'
+                 AND submitted_at <= %s
+               RETURNING application_no, mobile""",
+            (now, cutoff),
+        )
+        rows = cur.fetchall()
+        conn.commit()
+
+        for app_no, mobile in rows:
+            try:
+                response = requests.post(
+                    SMS_GATEWAY_URL + "/api/send",
+                    json={
+                        "to": mobile,
+                        "text": (
+                            "Sewa Setu: your pension application %s stands approved "
+                            "under the RTPS Act." % app_no
+                        ),
+                    },
+                    timeout=5,
+                )
+                response.raise_for_status()
+            except requests.RequestException:
+                logger.exception(
+                    "SMS notification failed for application %s", app_no
+                )
+
+        print(
+            "%s deemed approval: %d applications approved"
+            % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), len(rows))
+        )
+    finally:
         try:
-            response = requests.post(
-                SMS_GATEWAY_URL + "/api/send",
-                json={
-                    "to": mobile,
-                    "text": (
-                        "Sewa Setu: your pension application %s stands approved "
-                        "under the RTPS Act." % app_no
-                    ),
-                },
-                timeout=5,
-            )
-            response.raise_for_status()
-        except requests.RequestException:
-            logger.exception(
-                "SMS notification failed for application %s", app_no
-            )
-    print("%s deemed approval: %d applications approved"
-          % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), len(rows)))
-    cur.close()
-    conn.close()
+            if cur is not None:
+                cur.close()
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":
