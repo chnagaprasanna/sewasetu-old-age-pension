@@ -5,6 +5,7 @@
 <h2>Mobile Verification</h2>
 
 <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <label>Mobile Number</label>
   <input type="text" name="mobile" maxlength="10" placeholder="10 digit mobile number" required>
 

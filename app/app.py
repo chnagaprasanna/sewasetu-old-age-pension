@@ -13,15 +13,21 @@ import io
 import csv
 import random
 import hashlib
+import secrets
 import configparser
+import hmac
 from datetime import datetime, date, timedelta
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+from werkzeug.security import generate_password_hash, check_password_hash
 
 import requests
 import psycopg2
 from flask import (Flask, request, session, redirect, url_for, render_template,
                    flash, send_file, abort, jsonify, g)
 from fpdf import FPDF
+
+from flask_wtf.csrf import CSRFProtect
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -31,14 +37,22 @@ config.read(os.path.join(BASE_DIR, "config", "app.ini"))
 app = Flask(__name__)
 # Configure these through the deployment environment. Never ship a known session
 # signing key or a working default administrator credential.
-app.config["SECRET_KEY"] = os.environ.get(
-    "SEWA_SECRET_KEY",
-    "local-development-key-change-me"
-)
+
+secret_key = os.environ.get("SEWA_SECRET_KEY")
+
+if not secret_key:
+    raise RuntimeError(
+        "SEWA_SECRET_KEY must be configured before starting Sewa Setu."
+    )
+
+app.config["SECRET_KEY"] = secret_key
+
 
 app.config["PERMANENT_SESSION_LIFETIME"] = 300
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+csrf = CSRFProtect(app)
 
 def make_ack_token(app_id, mobile):
     serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"])
@@ -76,7 +90,7 @@ except Exception:
 
 def get_db():
     conn = psycopg2.connect(
-        
+
         host=os.environ.get(
           "SEWA_DB_HOST",
           config.get("database", "host")
@@ -120,16 +134,60 @@ def sanitize(value, maxlen=100):
     return value.strip()[:maxlen]
 
 
-def hash_password(p):
-    return hashlib.sha256(p.encode("utf-8")).hexdigest()
+def hash_password(password):
+    """Generate a salted password hash for new or reset passwords."""
+    return generate_password_hash(password, method="pbkdf2:sha256:600000")
+
+
+def verify_password(stored_hash, password):
+    """Verify a new Werkzeug hash or a legacy SHA-256 hash."""
+    if not isinstance(stored_hash, str):
+        return False, False
+
+    if stored_hash.startswith(("pbkdf2:", "scrypt:")):
+        try:
+            return check_password_hash(stored_hash, password), False
+        except (ValueError, TypeError):
+            return False, False
+
+    # Legacy hashes were stored as 64-character SHA-256 hex strings.
+    if re.fullmatch(r"[0-9a-f]{64}", stored_hash):
+        legacy_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(stored_hash, legacy_hash), True
+
+    return False, False
+
 
 
 def send_sms(mobile, text):
     try:
-        requests.post(SMS_GATEWAY_URL + "/api/send",
-                      json={"to": mobile, "text": text}, timeout=5)
-    except Exception as e:
-        app.logger.error("sms gateway error: %s" % e)
+        response = requests.post(
+            SMS_GATEWAY_URL + "/api/send",
+            json={"to": mobile, "text": text},
+            timeout=5,
+        )
+        response.raise_for_status()
+
+        try:
+            result = response.json()
+        except ValueError:
+            app.logger.error("SMS gateway returned invalid JSON")
+            return False
+
+        if (
+            not isinstance(result, dict)
+            or result.get("status") != "queued"
+            or "id" not in result
+        ):
+            app.logger.error("SMS gateway did not confirm queuing")
+            return False
+
+        return True
+
+    except requests.RequestException:
+        app.logger.exception("SMS gateway request failed")
+        return False
+
 
 
 def deadline_remaining():
@@ -202,7 +260,7 @@ def apply():
 
         # Check for an existing application before sending an OTP.
         conn = get_db()
-        
+
         cur = conn.cursor()
         try:
             cur.execute(
@@ -460,7 +518,7 @@ def handle_submission():
     dob = None
     try:
         dob = datetime.strptime(dob_raw, "%d/%m/%Y").date()
-        
+
     except ValueError:
         dob = None
 
@@ -670,33 +728,89 @@ def generate_acknowledgment(cur, app_id):
 # Status portal (citizen login)
 # ---------------------------------------------------------------------------
 
+
 @app.route("/status", methods=["GET", "POST"])
 def status_login():
     if request.method == "POST":
         mobile = request.form.get("mobile", "").strip()
         password = request.form.get("password", "")
+
         conn = get_db()
         cur = conn.cursor()
-        cur.execute("SELECT password_hash FROM portal_users WHERE mobile = %s", (mobile,))
-        row = cur.fetchone()
-        cur.close(); conn.close()
-        if row and row[0] == hash_password(password):
-            # A previous admin session must not survive a citizen login in the
-            # same browser; otherwise the citizen inherits staff privileges.
+
+        try:
+            cur.execute(
+                "SELECT password_hash FROM portal_users WHERE mobile = %s",
+                (mobile,),
+            )
+            row = cur.fetchone()
+
+            valid_password = False
+
+            if row:
+                valid_password, is_legacy = verify_password(
+                    row[0], password
+                )
+
+                # Upgrade a legacy SHA-256 hash after successful verification.
+                if valid_password and is_legacy:
+                    upgraded_hash = hash_password(password)
+
+                    cur.execute(
+                        """
+                        UPDATE portal_users
+                        SET password_hash = %s
+                        WHERE mobile = %s AND password_hash = %s
+                        """,
+                        (upgraded_hash, mobile, row[0]),
+                    )
+
+                    # Don't authenticate if the stored password changed
+                    # concurrently or the conditional update didn't succeed.
+                    if cur.rowcount == 1:
+                        conn.commit()
+                    else:
+                        conn.rollback()
+                        valid_password = False
+
+        finally:
+            cur.close()
+            conn.close()
+
+        if valid_password:
+            # Prevent a previous admin session from carrying over.
             session.clear()
             session["logged_in"] = True
             session["portal_mobile"] = mobile
+
             conn = get_db()
             cur = conn.cursor()
-            cur.execute("SELECT id FROM applications WHERE mobile = %s "
-                        "ORDER BY submitted_at DESC LIMIT 1", (mobile,))
-            r = cur.fetchone()
-            cur.close(); conn.close()
-            if r:
-                return redirect(url_for("view_application", app_id=r[0]))
+            try:
+                cur.execute(
+                    """
+                    SELECT id
+                    FROM applications
+                    WHERE mobile = %s
+                    ORDER BY submitted_at DESC
+                    LIMIT 1
+                    """,
+                    (mobile,),
+                )
+                application = cur.fetchone()
+            finally:
+                cur.close()
+                conn.close()
+
+            if application:
+                return redirect(
+                    url_for("view_application", app_id=application[0])
+                )
+
             flash("No application found for this mobile number.")
             return redirect(url_for("status_login"))
-        flash("Something went wrong. Please try again.")
+
+        flash("Invalid mobile number or password. Please try again.")
+
     return render_template("status_login.html")
 
 
@@ -789,30 +903,309 @@ def ack_pdf(app_id):
     return send_file(io.BytesIO(data), mimetype="application/pdf")
 
 
+def _reset_code_hash(code):
+    key = app.config["SECRET_KEY"].encode("utf-8")
+    return hmac.new(key, code.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _clear_reset_session():
+    for key in (
+        "password_reset_id",
+        "password_reset_mobile",
+        "password_reset_verified_at",
+    ):
+        session.pop(key, None)
+
+
 @app.route("/status/reset", methods=["GET", "POST"])
 def reset_password():
-    if request.method == "POST":
-        mobile = request.form.get("mobile", "")
-        conn = get_db()
-        cur = conn.cursor()
-        # fetch account for reset
-        cur.execute("SELECT mobile FROM portal_users WHERE mobile = %s", (mobile,))
-        row = cur.fetchone()
-        if row:
-            cur.execute("SELECT dob FROM applications WHERE mobile = %s LIMIT 1", (mobile,))
-            r2 = cur.fetchone()
-            if r2:
-                newpass = r2[0].strftime("%d%m%Y")
-                cur.execute("UPDATE portal_users SET password_hash = %s WHERE mobile = %s",
-                            (hash_password(newpass), row[0]))
-                conn.commit()
-                send_sms(row[0], "Sewa Setu: your password has been reset to your "
-                                 "date of birth (DDMMYYYY).")
+    if request.method == "GET":
+        return render_template("reset.html")
+
+    mobile = request.form.get("mobile", "").strip()
+
+    if not re.fullmatch(r"[0-9]{10}", mobile):
+        flash("If an account matches that mobile number, a reset code can be sent.")
+        return redirect(url_for("status_login"))
+
+    conn = get_db()
+    cur = conn.cursor()
+    code = None
+    reset_otp_id = None
+
+    try:
+        cur.execute(
+            "SELECT mobile FROM portal_users WHERE mobile = %s",
+            (mobile,),
+        )
+        account = cur.fetchone()
+
+        if account:
+            code = str(secrets.randbelow(900000) + 100000)
+
+            cur.execute(
+                """
+                UPDATE password_reset_otps
+                SET consumed_at = CURRENT_TIMESTAMP
+                WHERE mobile = %s AND consumed_at IS NULL
+                """,
+                (mobile,),
+            )
+
+            cur.execute(
+                """
+                INSERT INTO password_reset_otps
+                    (mobile, code_hash, expires_at)
+                VALUES (
+                    %s, %s,
+                    CURRENT_TIMESTAMP + (%s * INTERVAL '1 second')
+                )
+                RETURNING id
+                """,
+                (mobile, _reset_code_hash(code), OTP_VALIDITY_SECONDS),
+            )
+            reset_otp_row = cur.fetchone()
+
+            if not reset_otp_row:
+                raise RuntimeError("Password reset OTP was not created")
+
+            reset_otp_id = reset_otp_row[0]
+            conn.commit()
+
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Password reset request failed")
+        flash("Unable to process the request. Please try again.")
+        return redirect(url_for("status_login"))
+
+    finally:
         cur.close()
         conn.close()
-        flash("If the mobile number exists, the password has been reset and sent by SMS.")
-        return redirect(url_for("status_login"))
-    return render_template("reset.html")
+
+
+    if code:
+        sms_queued = send_sms(
+            mobile,
+            "Sewa Setu password reset code: %s. "
+            "It expires in 5 minutes. Do not share this code." % code,
+        )
+
+        if not sms_queued and reset_otp_id is not None:
+            cleanup_conn = None
+            cleanup_cur = None
+
+            try:
+                cleanup_conn = get_db()
+                cleanup_cur = cleanup_conn.cursor()
+                cleanup_cur.execute(
+                    """
+                    UPDATE password_reset_otps
+                    SET consumed_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                    AND mobile = %s
+                    AND consumed_at IS NULL
+                    """,
+                    (reset_otp_id, mobile),
+                )
+                cleanup_conn.commit()
+            except Exception:
+                if cleanup_conn is not None:
+                    cleanup_conn.rollback()
+                app.logger.exception(
+                    "Failed to invalidate reset OTP after SMS queue failure"
+                )
+            finally:
+                if cleanup_cur is not None:
+                    cleanup_cur.close()
+                if cleanup_conn is not None:
+                    cleanup_conn.close()
+
+
+    # The verification page receives the mobile number for both existing
+    # and nonexistent accounts to avoid exposing account existence.
+    flash("If an account matches that mobile number, a reset code can be sent.")
+    return redirect(url_for("verify_reset_otp", mobile=mobile))
+
+
+@app.route("/status/reset/verify", methods=["GET", "POST"])
+def verify_reset_otp():
+    mobile = request.values.get("mobile", "").strip()
+
+    if not re.fullmatch(r"[0-9]{10}", mobile):
+        return redirect(url_for("reset_password"))
+
+    if request.method == "GET":
+        return render_template("reset_verify.html", mobile=mobile)
+
+    code = request.form.get("otp", "").strip()
+
+    if not re.fullmatch(r"[0-9]{6}", code):
+        flash("Invalid or expired reset code.")
+        return render_template("reset_verify.html", mobile=mobile)
+
+    conn = get_db()
+    cur = conn.cursor()
+
+    try:
+        cur.execute(
+            """
+            SELECT id, code_hash, expires_at, failed_attempts, consumed_at
+            FROM password_reset_otps
+            WHERE mobile = %s
+            ORDER BY id DESC
+            LIMIT 1
+            FOR UPDATE
+            """,
+            (mobile,),
+        )
+        row = cur.fetchone()
+
+        if not row or row[3] >= 5 or row[4] is not None:
+            conn.rollback()
+            flash("Invalid or expired reset code.")
+            return render_template("reset_verify.html", mobile=mobile)
+
+        cur.execute(
+            "SELECT (%s > CURRENT_TIMESTAMP)",
+            (row[2],),
+        )
+        not_expired = cur.fetchone()[0]
+
+        if not not_expired:
+            conn.rollback()
+            flash("Invalid or expired reset code.")
+            return render_template("reset_verify.html", mobile=mobile)
+
+        if not hmac.compare_digest(row[1], _reset_code_hash(code)):
+            cur.execute(
+                """
+                UPDATE password_reset_otps
+                SET failed_attempts = failed_attempts + 1
+                WHERE id = %s AND consumed_at IS NULL
+                """,
+                (row[0],),
+            )
+            conn.commit()
+            flash("Invalid or expired reset code.")
+            return render_template("reset_verify.html", mobile=mobile)
+
+        conn.commit()
+        session.clear()
+        session.permanent = True
+        session["password_reset_id"] = row[0]
+        session["password_reset_mobile"] = mobile
+        session["password_reset_verified_at"] = datetime.now().timestamp()
+
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Reset OTP verification failed")
+        flash("Unable to verify the code. Please try again.")
+        return render_template("reset_verify.html", mobile=mobile)
+
+    finally:
+        cur.close()
+        conn.close()
+
+    return redirect(url_for("set_reset_password"))
+
+
+@app.route("/status/reset/password", methods=["GET", "POST"])
+def set_reset_password():
+    reset_id = session.get("password_reset_id")
+    mobile = session.get("password_reset_mobile")
+    verified_at = session.get("password_reset_verified_at")
+    now = datetime.now().timestamp()
+
+    if (
+        not isinstance(reset_id, int)
+        or not isinstance(mobile, str)
+        or not isinstance(verified_at, (int, float))
+        or now - verified_at > OTP_VALIDITY_SECONDS
+        or now < verified_at
+    ):
+        _clear_reset_session()
+        flash("Please request and verify a new reset code.")
+        return redirect(url_for("reset_password"))
+
+    if request.method == "GET":
+        return render_template("reset_password.html")
+
+    password = request.form.get("password", "")
+    confirm = request.form.get("confirm_password", "")
+
+    if not 12 <= len(password) <= 128:
+        flash("Your new password must be between 12 and 128 characters.")
+        return render_template("reset_password.html")
+
+    if password != confirm:
+        flash("The passwords do not match.")
+        return render_template("reset_password.html")
+
+    conn = get_db()
+    cur = conn.cursor()
+
+    try:
+        cur.execute(
+            """
+            SELECT id
+            FROM password_reset_otps
+            WHERE id = %s
+              AND mobile = %s
+              AND consumed_at IS NULL
+              AND expires_at > CURRENT_TIMESTAMP
+              AND failed_attempts < 5
+            FOR UPDATE
+            """,
+            (reset_id, mobile),
+        )
+
+        if not cur.fetchone():
+            conn.rollback()
+            _clear_reset_session()
+            flash("The reset code has expired or has already been used.")
+            return redirect(url_for("reset_password"))
+
+        cur.execute(
+            "UPDATE portal_users SET password_hash = %s WHERE mobile = %s",
+            (hash_password(password), mobile),
+        )
+
+        if cur.rowcount != 1:
+            conn.rollback()
+            _clear_reset_session()
+            flash("Unable to reset the password. Please request a new code.")
+            return redirect(url_for("reset_password"))
+
+        cur.execute(
+            """
+            UPDATE password_reset_otps
+            SET consumed_at = CURRENT_TIMESTAMP
+            WHERE id = %s AND consumed_at IS NULL
+            """,
+            (reset_id,),
+        )
+
+        if cur.rowcount != 1:
+            conn.rollback()
+            _clear_reset_session()
+            flash("Unable to reset the password. Please request a new code.")
+            return redirect(url_for("reset_password"))
+
+        conn.commit()
+
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Password reset completion failed")
+        flash("Unable to reset the password. Please try again.")
+        return render_template("reset_password.html")
+
+    finally:
+        cur.close()
+        conn.close()
+
+    _clear_reset_session()
+    flash("Your password has been reset. Please log in with your new password.")
+    return redirect(url_for("status_login"))
 
 # ---------------------------------------------------------------------------
 # Admin
@@ -830,6 +1223,16 @@ def admin_login():
             return redirect(url_for("admin_dashboard"))
         flash("Invalid credentials.")
     return render_template("admin_login.html")
+
+
+@app.route("/admin/logout", methods=["POST"])
+def admin_logout():
+    if not session.get("admin"):
+        return redirect(url_for("admin_login"))
+
+    session.clear()
+    flash("You have been logged out.")
+    return redirect(url_for("admin_login"))
 
 
 @app.route("/admin/dashboard")

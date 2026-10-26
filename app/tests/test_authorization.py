@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import date, datetime
 from unittest.mock import patch
+from csrf_test_utils import add_csrf_token
 
 try:
     import app.app as portal  # repository root
@@ -80,7 +81,10 @@ class AuthorizationTests(unittest.TestCase):
                 session["logged_in"] = True
                 session["portal_mobile"] = "9999999999"
                 session.pop("admin", None)
-            response = self.client.post("/admin/approve/123")
+            response = self.client.post(
+                    "/admin/approve/123",
+                    data=add_csrf_token(self.client, "/apply"),
+                )
         self.assertEqual(response.status_code, 403)
 
     def test_default_admin_password_is_not_shipped(self):

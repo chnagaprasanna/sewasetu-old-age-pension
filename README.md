@@ -44,3 +44,15 @@ For an existing database volume, apply the new indexes once using the schema
 statements in `app/schema.sql`; initialization scripts are only applied by
 PostgreSQL when its data directory is first created. Do not drop or reseed the
 production database to apply these changes.
+
+## Database migrations
+
+The password-reset flow requires the table defined in
+`app/migrations/001_password_reset_otps.sql`. PostgreSQL's automatic
+initialization scripts run only when the database data directory is first
+created, so an existing database may need this migration applied separately.
+
+Before applying it, verify the target database name and take an appropriate
+backup. Apply it only to the intended database using the migration file; do
+not apply it to the original `sewasetu` database as part of demo testing.
+Do not rerun the seed data or delete existing database volumes.

@@ -1,9 +1,12 @@
-{% extends "base.html" %}
+﻿{% extends "base.html" %}
 {% block content %}
 <h2>Reset Password</h2>
-<form method="post">
-  <label>Registered Mobile Number</label>
-  <input type="text" name="mobile">
-  <p><button class="btn" type="submit">Reset Password</button></p>
+<form method="post" action="{{ url_for('reset_password') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label for="mobile">Registered Mobile Number</label>
+  <input id="mobile" type="tel" name="mobile"
+         pattern="[0-9]{10}" maxlength="10"
+         minlength="10" required>
+  <button class="btn" type="submit">Send Reset Code</button>
 </form>
 {% endblock %}

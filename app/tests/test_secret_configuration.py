@@ -1,5 +1,7 @@
 """Regression tests: deployment credentials must come from the environment."""
 import os
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +26,29 @@ class SecretConfigurationTests(unittest.TestCase):
         self.assertNotIn("sewasetu" + "123", config)
         self.assertNotIn("ssp-prod-key-" + "2023-donotshare", config)
         self.assertNotIn("secret_key =", config.lower())
+
+    def test_application_refuses_to_start_without_secret_key(self):
+        env = os.environ.copy()
+        env.pop("SEWA_SECRET_KEY", None)
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import app.app",
+            ],
+            cwd=os.getcwd(),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "SEWA_SECRET_KEY must be configured",
+            result.stderr,
+        )
 
 
 if __name__ == "__main__":

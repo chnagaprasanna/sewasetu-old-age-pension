@@ -25,4 +25,6 @@ Do not run `docker compose down -v` against a database containing records: `-v` 
 - Create a **private** GitHub repository and push this repository's full history. Do not squash commits.
 - Invite `harshnisar` as a read-only collaborator.
 - Submit the deployed URL, admin credentials, and a ZIP of the repository that includes `.git` but excludes `seed/seed.sql`, the log archive, the briefing audio, and `.env`.
-- The current environment did not have Docker installed, so the test suite and public deployment still need to be verified on your machine/VPS before submission. Do not claim those checks passed until you run them.
+- Regression tests: 49 tests passed in the local Docker test run. This does not by itself verify a public deployment.
+- Before a fresh deployment, confirm that `app/migrations/001_password_reset_otps.sql` has been applied to the intended database. PostgreSQL initialization scripts do not rerun for an existing data directory.
+- Verify the public deployment separately before claiming it is ready for submission.

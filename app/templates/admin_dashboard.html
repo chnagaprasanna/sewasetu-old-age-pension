@@ -1,6 +1,14 @@
 {% extends "base.html" %}
 {% block content %}
 <h2>Dashboard</h2>
+
+
+<form method="post" action="/admin/logout">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn">Logout</button>
+</form>
+
+
 <p><a href="/admin/applications?status=PENDING">Pending</a> |
 <a href="/admin/applications?status=APPROVED">Approved</a> |
 <a href="/admin/applications?status=REJECTED">Rejected</a> |
